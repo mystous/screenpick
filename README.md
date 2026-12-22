@@ -3,7 +3,7 @@
 [![test](https://github.com/mystous/screenpick/actions/workflows/test.yml/badge.svg)](https://github.com/mystous/screenpick/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 [![Built with Claude](https://img.shields.io/badge/Built%20with-Claude-D97757)](https://claude.com/claude-code)
 
 GNU `screen` 세션들을 **작은 썸네일 그리드**로 한눈에 보고, 골라서 바로 붙는(attach) 터미널 유틸리티입니다.
@@ -48,10 +48,10 @@ screenpick 은 각 세션의 **실제 화면**을 작게 보여 주고, **Claude
 
 ## 요구 사항
 
-- Linux (`/proc` 파일시스템을 사용합니다. macOS 는 지원하지 않습니다)
+- Linux 또는 macOS
 - Python 3.10 이상
-- GNU screen (4.x 에서 확인)
-- `setsid` (util-linux, 대부분의 배포판에 기본 포함)
+- GNU screen (4.x 에서 확인. macOS 는 기본으로 들어 있는 `/usr/bin/screen` 4.00.03 으로도 됩니다)
+- Linux 는 `setsid` (util-linux, 대부분의 배포판에 기본 포함)
 
 ## 설치
 
@@ -181,13 +181,16 @@ SCREENPICK_TILE_WIDTH=45 SCREENPICK_REFRESH_SEC=0 screenpick
 3. 셸의 터미널 전경 프로세스 그룹(`tpgid`)으로 지금 화면을 차지한 프로그램을 알아냅니다.
 4. 그 프로그램과 자식 중에 `claude` 또는 `codex` 가 있으면 AI 세션으로 봅니다.
 
+macOS 에는 `/proc` 가 없어서 `ps` 와 시스템 라이브러리(`libproc`, `sysctl`)로 같은 정보를 읽습니다.
+기본 screen 4.00.03 에는 `-Q` 가 없으므로, 떨어져 있는 세션도 붙어 있는 세션처럼 터미널 장치에서 크기를 읽고 현재 창을 추정합니다.
+
 ### 2. 제목 찾기
 
 | 종류 | 출처 |
 |---|---|
 | Claude Code | `~/.claude/sessions/<pid>.json` 의 `name` → 없으면 대화 기록(`~/.claude/projects/*/<sessionId>.jsonl`)의 `custom-title` / `ai-title` / `summary` |
 | Codex | codex 프로세스가 열어 둔 `rollout-*.jsonl` 파일 이름에서 스레드 id 를 얻어 `~/.codex/state_*.sqlite` 의 `threads.title` 조회. 못 찾으면 이 codex 가 시작된 뒤 갱신된 같은 디렉터리 스레드 |
-| 셸 | `/proc/<셸 pid>/cwd` |
+| 셸 | `/proc/<셸 pid>/cwd` (macOS 는 `libproc`) |
 
 > Claude Code 와 Codex 의 내부 파일 형식은 공개 API 가 아니라서, 두 도구가 업데이트되면 제목을 못 찾을 수 있습니다.
 > 그럴 때는 `claude` / `codex` 로만 표시되고 나머지 기능은 그대로 동작합니다.
@@ -216,6 +219,7 @@ screenpick/
 │   ├── screens.py    screen -ls / -Q info 파싱, attach 명령 구성
 │   ├── instance.py   이전 screenpick 찾아 종료 (한 번에 하나만)
 │   ├── procinfo.py   /proc 스냅샷, 창의 셸·전경 프로세스·터미널 크기, claude/codex 판별
+│   ├── darwin.py     macOS 용 프로세스 정보 (ps, libproc, sysctl)
 │   ├── titles.py     Claude Code / Codex 세션 제목 조회
 │   ├── capture.py    화면 캡처 (pty + pyte, hardcopy 대체)
 │   ├── model.py      세션 → 표시용 SessionView
@@ -224,7 +228,7 @@ screenpick/
 ├── tests/            pytest 단위 테스트
 ├── tools/screenshot.py  README 스크린샷 생성 (가짜 세션 사용)
 ├── docs/screenshot.png  README 스크린샷
-├── .github/workflows/test.yml   GitHub Actions (Python 3.10 ~ 3.13)
+├── .github/workflows/test.yml   GitHub Actions (Linux·macOS, Python 3.10 ~ 3.13)
 ├── .env.example      설정 예시
 ├── pyproject.toml
 └── LICENSE           MIT
@@ -284,6 +288,10 @@ uv run --with pillow python tools/screenshot.py
 
 지금 쓰는 버전은 목록 화면 오른쪽 위나 `screenpick --version` 으로 확인할 수 있습니다.
 
+### 0.2.0 (2026-12-22)
+
+- macOS 를 지원합니다. macOS 에 기본으로 들어 있는 screen 4.00.03 으로도 됩니다.
+
 ### 0.1.3 (2026-11-06)
 
 - 타일 테두리가 밀려서 깨지던 문제를 고쳤습니다. `⎿` `✔` `—` `●` 같은 기호는 표준으로는 1칸이지만, 글꼴에 없어 다른 글꼴로 대신 그리는 터미널에서는 2칸이 되어 뒤의 글자와 테두리를 밀어냈습니다. 이제 `└` `v` `-` `*` 처럼 폭이 확실한 글자로 바꿔 그립니다.
@@ -307,7 +315,8 @@ uv run --with pillow python tools/screenshot.py
 
 ## 알려진 제한
 
-- Linux 전용입니다 (`/proc` 사용).
+- macOS 에서는 창 번호와 현재 창을 추정하는 경우가 있어, 창이 여러 개인 세션의 제목이 틀릴 수 있습니다. 화면 썸네일(`pty` 방식)은 영향이 없습니다.
+- macOS 에서 `top` 처럼 root 권한으로 도는 프로그램은 현재 디렉터리를 읽을 수 없어 세션 이름을 제목으로 씁니다.
 - 세션 하나에 창이 여러 개면 **현재 창**만 보여 줍니다. 붙어 있는 세션은 현재 창을 추정하므로 가끔 틀릴 수 있습니다.
 - 썸네일은 화면을 줄이는 게 아니라 왼쪽·아래쪽을 잘라서 보여 줍니다.
 - 캡처하는 짧은 순간 동안 세션에 display 가 하나 더 붙습니다. 이걸 피하려면 `SCREENPICK_CAPTURE=hardcopy` 나 `off` 를 쓰세요.

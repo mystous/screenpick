@@ -2,7 +2,7 @@
 
 잊고 남겨 둔 screenpick 이 계속 screen 을 조회하면 다른 터미널의 입력을 방해한다.
 그래서 새로 켤 때 같은 사용자의 이전 screenpick 을 찾아 종료시킨다.
-잠금 파일 대신 /proc 를 보는 이유: 잠금을 모르는 옛 버전도 찾아야 하기 때문이다.
+잠금 파일 대신 프로세스 목록을 보는 이유: 잠금을 모르는 옛 버전도 찾아야 하기 때문이다.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import os
 import signal
 import time
 from pathlib import Path
+
+from . import darwin, procinfo
 
 # 화면 없이 잠깐 돌고 끝나는 실행은 건드리지 않는다.
 _ONESHOT_FLAGS = {"-l", "--list", "--peek", "-V", "--version", "-h", "--help"}
@@ -36,6 +38,9 @@ def find_others(proc_root: Path = Path("/proc"), me: int | None = None, uid: int
     """같은 사용자가 돌리고 있는 다른 screenpick 의 PID 들."""
     me = os.getpid() if me is None else me
     uid = os.getuid() if uid is None else uid
+    if procinfo.use_darwin(proc_root):
+        return sorted(p.pid for p in procinfo.snapshot().values()
+                      if p.pid != me and p.uid == uid and is_screenpick(p.argv))
     found = []
     for entry in proc_root.iterdir():
         if not entry.name.isdigit() or int(entry.name) == me:
@@ -59,6 +64,9 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     # 부모가 거두지 않은 진짜 좀비(Z)는 이미 끝난 것으로 본다.
+    if procinfo.use_darwin():
+        rows = darwin.ps(pid)
+        return bool(rows) and not rows[0]["stat"].startswith("Z")
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
     except (OSError, IndexError):
@@ -68,6 +76,8 @@ def _alive(pid: int) -> bool:
 
 def screen_children(pid: int, proc_root: Path = Path("/proc")) -> list[int]:
     """pid 가 띄운 screen 클라이언트들 (screenpick 안에서 세션에 들어가 있는 경우)."""
+    if procinfo.use_darwin(proc_root):
+        return [p.pid for p in procinfo.snapshot().values() if p.ppid == pid and p.comm == "screen"]
     out = []
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():

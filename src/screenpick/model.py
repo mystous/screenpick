@@ -49,6 +49,8 @@ def attached_window_info(procs: dict[int, procinfo.Proc], screen_pid: int) -> sc
         if size is None:
             continue
         key = procinfo.tty_activity(tty)
+        if proc.started:  # macOS: 방금 만든 창은 입력이 없어도 현재 창이다. 시작 시각이 초 단위라 맞춰 비교
+            key = (float(int(max(key[0], proc.started))), key[1])
         if best is None or key > best[0]:
             best = (key, num, size, proc.exe_name)
     if best is None:
@@ -65,7 +67,8 @@ def describe(cfg: Config, session: screens.Session, procs: dict[int, procinfo.Pr
 
     # screen 4.x 는 -Q 조회 결과를 붙어 있는 화면의 메시지 줄에도 띄워서 입력을 방해한다.
     # 그래서 붙어 있는 세션은 screen 에 묻지 않고 /proc 와 터미널 장치에서 읽는다.
-    if session.attached:
+    # -Q 가 없는 옛 screen(macOS 기본)도 같은 방법을 쓴다.
+    if session.attached or not screens.supports_query(cfg.screen_bin):
         info = attached_window_info(procs, session.pid)
     else:
         info = screens.window_info(cfg.screen_bin, session.id)
@@ -79,6 +82,10 @@ def describe(cfg: Config, session: screens.Session, procs: dict[int, procinfo.Pr
         return view
 
     fg = procinfo.foreground(procs, shell)
+    # macOS 에서 셸 없이 바로 띄운 프로그램(screen top)은 login 의 프로세스 그룹에서 돈다
+    direct = fg.comm == "login" and shell.ppid == fg.pid
+    if direct:
+        fg = shell
     tree = procinfo.descendants(procs, fg.pid)
 
     claude = next((p for p in tree if procinfo.is_claude(p)), None)
@@ -101,7 +108,7 @@ def describe(cfg: Config, session: screens.Session, procs: dict[int, procinfo.Pr
     # 일반 셸: 셸의 pwd 를 제목으로
     view.cwd = procinfo.cwd_of(shell.pid) or ""
     view.title = short_path(view.cwd) or session.name
-    if fg.pid == shell.pid or fg.exe_name.lstrip("-") in SHELLS:
+    if (fg.pid == shell.pid and not direct) or fg.exe_name.lstrip("-") in SHELLS:
         view.kind = "shell"
         view.detail = shell.exe_name.lstrip("-")
     else:
@@ -121,8 +128,12 @@ def collect(cfg: Config) -> list[SessionView]:
         except Exception:  # 세션 하나 때문에 전체 목록이 죽지 않게
             log.exception("세션 정보 수집 실패: %s", s.id)
             views.append(SessionView(session=s, title=s.name))
-    # 최근에 만든 세션이 앞에 오도록. 날짜를 못 읽으면 뒤로.
-    views.sort(key=lambda v: (screens.parse_date(v.session.date), v.session.pid), reverse=True)
+    # 최근에 만든 세션이 앞에 오도록. screen -ls 에 날짜가 없으면(macOS 기본 screen) 서버 시작 시각으로.
+    def created(v: SessionView) -> float:
+        server = procs.get(v.session.pid)
+        return screens.parse_date(v.session.date) or (server.started if server else 0.0)
+
+    views.sort(key=lambda v: (created(v), v.session.pid), reverse=True)
     return views
 
 

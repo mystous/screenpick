@@ -1,13 +1,18 @@
-"""/proc 를 읽어 screen 창 안에서 지금 무엇이 돌고 있는지 알아낸다."""
+"""screen 창 안에서 지금 무엇이 돌고 있는지 알아낸다. Linux 는 /proc, macOS 는 darwin 모듈을 쓴다."""
 
 from __future__ import annotations
 
 import fcntl
 import os
 import struct
+import sys
 import termios
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import darwin
+
+PROC = Path("/proc")
 
 
 @dataclass
@@ -18,10 +23,17 @@ class Proc:
     tpgid: int
     argv: list[str]
     children: list[int] = field(default_factory=list)
+    uid: int = -1          # uid, started 는 macOS 에서만 채운다
+    started: float = 0.0
 
     @property
     def exe_name(self) -> str:
         return os.path.basename(self.argv[0]) if self.argv else self.comm
+
+
+def use_darwin(proc_root: Path = PROC) -> bool:
+    """macOS 방식으로 읽을지. 테스트처럼 다른 proc_root 를 주면 그 디렉터리를 읽는다."""
+    return sys.platform == "darwin" and proc_root == PROC
 
 
 def parse_stat(text: str) -> tuple[str, int, int]:
@@ -33,7 +45,26 @@ def parse_stat(text: str) -> tuple[str, int, int]:
     return comm, int(rest[1]), int(rest[5])
 
 
-def snapshot(proc_root: Path = Path("/proc")) -> dict[int, Proc]:
+def _link_children(procs: dict[int, Proc]) -> dict[int, Proc]:
+    for p in procs.values():
+        if p.ppid in procs and p.ppid != p.pid:
+            procs[p.ppid].children.append(p.pid)
+    return procs
+
+
+def _snapshot_darwin() -> dict[int, Proc]:
+    uid = os.getuid()
+    return _link_children({
+        r["pid"]: Proc(r["pid"], r["ppid"], r["comm"], r["tpgid"],
+                       darwin.procargs(r["pid"])[0] if r["uid"] == uid else [],
+                       uid=r["uid"], started=r["started"])
+        for r in darwin.ps()
+    })
+
+
+def snapshot(proc_root: Path = PROC) -> dict[int, Proc]:
+    if use_darwin(proc_root):
+        return _snapshot_darwin()
     procs: dict[int, Proc] = {}
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
@@ -45,14 +76,14 @@ def snapshot(proc_root: Path = Path("/proc")) -> dict[int, Proc]:
             continue
         pid = int(entry.name)
         procs[pid] = Proc(pid, ppid, comm, tpgid, [a.decode(errors="replace") for a in argv if a])
-    for p in procs.values():
-        if p.ppid in procs:
-            procs[p.ppid].children.append(p.pid)
-    return procs
+    return _link_children(procs)
 
 
-def start_time(pid: int, proc_root: Path = Path("/proc")) -> float | None:
+def start_time(pid: int, proc_root: Path = PROC) -> float | None:
     """프로세스 시작 시각(유닉스 초)."""
+    if use_darwin(proc_root):
+        rows = darwin.ps(pid)
+        return rows[0]["started"] if rows else None
     try:
         stat = (proc_root / str(pid) / "stat").read_text()
         rest = stat[stat.rindex(")") + 2:].split()
@@ -65,6 +96,8 @@ def start_time(pid: int, proc_root: Path = Path("/proc")) -> float | None:
 
 
 def read_environ_var(pid: int, name: str) -> str | None:
+    if use_darwin():
+        return next((e[len(name) + 1:] for e in darwin.procargs(pid)[1] if e.startswith(name + "=")), None)
     try:
         data = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
@@ -77,6 +110,8 @@ def read_environ_var(pid: int, name: str) -> str | None:
 
 
 def cwd_of(pid: int) -> str | None:
+    if use_darwin():
+        return darwin.cwd_of(pid)
     try:
         return os.readlink(f"/proc/{pid}/cwd")
     except OSError:
@@ -84,6 +119,8 @@ def cwd_of(pid: int) -> str | None:
 
 
 def open_files(pid: int) -> list[str]:
+    if use_darwin():
+        return darwin.open_files(pid)
     fd_dir = f"/proc/{pid}/fd"
     try:
         names = os.listdir(fd_dir)
@@ -111,8 +148,37 @@ def descendants(procs: dict[int, Proc], pid: int) -> list[Proc]:
     return out
 
 
+def _window_shells_darwin(procs: dict[int, Proc], screen_pid: int) -> dict[int, Proc]:
+    """macOS 의 창 번호 → 셸.
+
+    기본 screen 은 셸을 root 소유 login 을 거쳐 띄우므로 그 아래를 셸로 본다.
+    시스템 셸은 환경변수를 읽을 수 없어서 자손 중 읽히는 것에서 WINDOW 를 찾고,
+    그래도 모르면 만들어진 순서대로 빈 번호를 매긴다(중간 창을 닫았으면 틀릴 수 있다).
+    """
+    out: dict[int, Proc] = {}
+    unknown = []
+    kids = [procs[c] for c in procs[screen_pid].children] if screen_pid in procs else []
+    for k in sorted(kids, key=lambda p: (p.started, p.pid)):
+        if k.comm == "login" and k.children:
+            k = procs[min(k.children)]
+        nums = (read_environ_var(p.pid, "WINDOW") for p in descendants(procs, k.pid))
+        num = next((int(n) for n in nums if n and n.isdigit()), None)
+        if num is None or num in out:
+            unknown.append(k)
+        else:
+            out[num] = k
+    free = 0
+    for k in unknown:
+        while free in out:
+            free += 1
+        out[free] = k
+    return out
+
+
 def window_shells(procs: dict[int, Proc], screen_pid: int) -> dict[int, Proc]:
     """screen 서버의 자식 중 창 번호(WINDOW=n)를 아는 것들. {창 번호: 첫 프로세스}"""
+    if use_darwin():
+        return _window_shells_darwin(procs, screen_pid)
     kids = [procs[c] for c in sorted(procs[screen_pid].children)] if screen_pid in procs else []
     out: dict[int, Proc] = {}
     for k in kids:
@@ -124,6 +190,9 @@ def window_shells(procs: dict[int, Proc], screen_pid: int) -> dict[int, Proc]:
 
 def tty_of(pid: int) -> str | None:
     """프로세스의 표준 입력이 연결된 터미널 장치 경로."""
+    if use_darwin():
+        rows = darwin.ps(pid)
+        return (rows[0]["tty"] or None) if rows else None
     try:
         path = os.readlink(f"/proc/{pid}/fd/0")
     except OSError:
@@ -157,6 +226,9 @@ def tty_activity(path: str) -> tuple[float, float]:
 
 def window_shell(procs: dict[int, Proc], screen_pid: int, window: int) -> Proc | None:
     """screen 서버 프로세스의 자식 중 해당 창(WINDOW=n)의 첫 프로세스."""
+    if use_darwin():
+        shells = window_shells(procs, screen_pid)
+        return shells.get(window) or next(iter(shells.values()), None)
     kids = [procs[c] for c in sorted(procs[screen_pid].children)] if screen_pid in procs else []
     for k in kids:
         if read_environ_var(k.pid, "WINDOW") == str(window):

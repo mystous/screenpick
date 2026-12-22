@@ -7,6 +7,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +87,19 @@ def list_sessions(screen_bin: str) -> list[Session]:
     # screen -ls 는 세션이 있어도 종료코드 1을 돌려주므로 코드는 보지 않는다.
     out = subprocess.run([screen_bin, "-ls"], capture_output=True, text=True, errors="replace")
     return parse_ls(out.stdout)
+
+
+def parse_version(text: str) -> tuple[int, int] | None:
+    m = re.search(r"version (\d+)\.(\d+)", text)
+    return (int(m[1]), int(m[2])) if m else None
+
+
+@lru_cache(maxsize=None)
+def supports_query(screen_bin: str) -> bool:
+    """`-Q` 를 쓸 수 있는지. macOS 기본 screen 4.00.03 에는 없다. 버전을 모르면 있다고 본다."""
+    out = subprocess.run([screen_bin, "--version"], capture_output=True, text=True, errors="replace")
+    version = parse_version(out.stdout)
+    return version is None or version >= (4, 1)
 
 
 def window_info(screen_bin: str, session_id: str, attempts: int = 2) -> WindowInfo | None:

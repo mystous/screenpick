@@ -1,5 +1,8 @@
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -233,3 +236,67 @@ def test_safe_symbols_keeps_width():
     assert out == "└ Read 한글 v - * > · ! │━┃ abc"
     assert width(out) == width(src)
     assert safe_symbols("plain") == "plain"
+
+
+def test_parse_screen_version():
+    assert screens.parse_version("Screen version 4.00.03 (FAU) 23-Oct-06") == (4, 0)
+    assert screens.parse_version("Screen version 4.09.01 (GNU) 20-Aug-23") == (4, 9)
+    assert screens.parse_version("?") is None
+
+
+def test_darwin_parse_ps_line():
+    from screenpick import darwin
+    row = darwin.parse_ps_line(" 1942  1938  1942   501 S+   ttys002  Tue Dec 22 23:03:22 2026     my prog")
+    assert (row["pid"], row["ppid"], row["tpgid"], row["uid"]) == (1942, 1938, 1942, 501)
+    assert (row["tty"], row["comm"]) == ("/dev/ttys002", "my prog")
+    assert time.localtime(row["started"])[:6] == (2026, 12, 22, 23, 3, 22)
+    assert darwin.parse_ps_line("1 0 0 0 Ss ?? Tue Dec 22 23:03:22 2026 launchd")["tty"] == ""
+    assert darwin.parse_ps_line("garbage") is None
+
+
+def test_darwin_parse_procargs():
+    from screenpick import darwin
+    data = (2).to_bytes(4, sys.byteorder) + b"/bin/x\0\0\0\0x\0--a b\0WINDOW=3\0LANG=C\0\0junk"
+    assert darwin.parse_procargs(data) == (["x", "--a b"], ["WINDOW=3", "LANG=C"])
+    assert darwin.parse_procargs(b"") == ([], [])
+
+
+def test_darwin_window_shells(monkeypatch):
+    """login 아래의 셸을 찾고, WINDOW 를 읽을 수 없는 창에는 빈 번호를 매긴다."""
+    procs = {1: _proc(1, 0, "screen", ["SCREEN"])}
+    for login, shell in [(10, 11), (20, 21), (30, 31)]:
+        procs[login] = _proc(login, 1, "login", [])
+        procs[shell] = _proc(shell, login, "zsh", ["-zsh"])
+        procs[login].children = [shell]
+        procs[1].children.append(login)
+    procs[12] = _proc(12, 11, "node", ["node"])
+    procs[11].children = [12]
+    monkeypatch.setattr(procinfo, "use_darwin", lambda *a: True)
+    monkeypatch.setattr(procinfo, "read_environ_var", lambda pid, name: "1" if pid == 12 else None)
+    shells = procinfo.window_shells(procs, 1)
+    assert {n: p.pid for n, p in shells.items()} == {1: 11, 0: 21, 2: 31}
+    assert procinfo.window_shell(procs, 1, 2).pid == 31
+    assert procinfo.window_shell(procs, 99, 0) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS 전용")
+def test_darwin_reads_real_process(tmp_path):
+    work = tmp_path / "한글 폴더"
+    work.mkdir()
+    opened = work / "열린 파일.txt"
+    opened.write_text("x")
+    code = "import sys; f = open(sys.argv[1]); print('ok', flush=True); sys.stdin.read()"
+    began = time.time()
+    p = subprocess.Popen([sys.executable, "-c", code, str(opened)], cwd=work, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, env={**os.environ, "WINDOW": "7"})
+    try:
+        assert p.stdout.readline() == b"ok\n"
+        proc = procinfo.snapshot()[p.pid]
+        assert proc.ppid == os.getpid() and proc.argv[-1] == str(opened)
+        assert procinfo.read_environ_var(p.pid, "WINDOW") == "7"
+        assert os.path.samefile(procinfo.cwd_of(p.pid), work)
+        assert any(os.path.samefile(f, opened) for f in procinfo.open_files(p.pid) if os.path.exists(f))
+        assert abs(procinfo.start_time(p.pid) - began) < 5
+    finally:
+        p.communicate()
+    assert procinfo.cwd_of(p.pid) is None and procinfo.start_time(p.pid) is None

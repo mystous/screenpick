@@ -17,6 +17,7 @@ import select
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -28,13 +29,17 @@ log = logging.getLogger(__name__)
 _QUIET_SEC = 0.2
 _MIN_WAIT_SEC = 0.15
 
+# setsid 명령이 없는 곳(macOS)에서 표준 입력을 제어 터미널로 잡고 명령을 실행한다.
+_CTTY_EXEC = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+              "os.execvp(sys.argv[1], sys.argv[1:])")
+
 
 def _utf8_env() -> dict[str, str]:
     env = dict(os.environ)
     env["TERM"] = "xterm"
     ctype = env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or ""
     if "utf" not in ctype.lower().replace("-", ""):
-        env["LC_ALL"] = "C.UTF-8"
+        env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
     return env
 
 
@@ -45,9 +50,13 @@ def capture_pty(screen_bin: str, session_id: str, cols: int, rows: int, timeout:
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     # setsid -c: 새 세션을 만들고 pty 를 제어 터미널로 잡는다 (스레드에서 fork 하지 않기 위함).
     argv = [screen_bin, "-x", session_id]
-    if shutil.which("setsid"):
+    has_setsid = shutil.which("setsid") is not None
+    if has_setsid:
         argv = ["setsid", "-c", *argv]
-    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=_utf8_env())
+    else:
+        argv = [sys.executable, "-I", "-S", "-c", _CTTY_EXEC, *argv]
+    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=_utf8_env(),
+                            start_new_session=not has_setsid)
     os.close(slave)
 
     screen = pyte.Screen(cols, rows)
