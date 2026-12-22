@@ -15,6 +15,7 @@ import os
 import pty
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -41,6 +42,24 @@ def _utf8_env() -> dict[str, str]:
     if "utf" not in ctype.lower().replace("-", ""):
         env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
     return env
+
+
+def _hangup(proc: subprocess.Popen, master: int, timeout: float = 1.0) -> None:
+    """screen 클라이언트가 스스로 떨어지게 하고 끝날 때까지 기다린다.
+
+    macOS 기본 screen 4.00.03 은 pty 를 먼저 닫아 버리면 그다음에 받는 요청 하나를 잃어버려서,
+    이어지는 `screen -r` 이 응답 없이 멈춘다.
+    """
+    proc.send_signal(signal.SIGHUP)
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None and time.monotonic() < deadline:
+        # 남은 출력을 읽어 주지 않으면 클라이언트가 터미널을 정리하다 멈출 수 있다
+        if select.select([master], [], [], 0.02)[0]:
+            try:
+                if not os.read(master, 65536):
+                    break
+            except OSError:
+                break
 
 
 def capture_pty(screen_bin: str, session_id: str, cols: int, rows: int, timeout: float) -> list[str]:
@@ -80,6 +99,8 @@ def capture_pty(screen_bin: str, session_id: str, cols: int, rows: int, timeout:
             elif now - last > _QUIET_SEC and now - start > _MIN_WAIT_SEC and last > start:
                 break
     finally:
+        if not has_setsid:
+            _hangup(proc, master)
         os.close(master)  # pty 가 닫히면 screen 은 이 display 만 떼어 낸다
         try:
             proc.wait(timeout=1)

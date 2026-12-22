@@ -315,3 +315,24 @@ def test_darwin_reads_real_process(tmp_path):
     finally:
         p.communicate()
     assert procinfo.cwd_of(p.pid) is None and procinfo.start_time(p.pid) is None
+
+
+def test_pause_waits_for_running_capture(monkeypatch):
+    import threading
+    from screenpick import model
+    started, events = threading.Event(), []
+
+    def slow_capture(cfg, targets):
+        started.set()
+        time.sleep(0.2)
+        events.append("captured")
+
+    monkeypatch.setattr(model, "collect", lambda cfg: [])
+    monkeypatch.setattr(model, "capture_views", slow_capture)
+    r = tui.Refresher(config.load({"HOME": "/h"}), lambda views: [])
+    r.start()
+    assert started.wait(2)
+    r.pause()
+    events.append("paused")
+    r.stop()
+    assert events == ["captured", "paused"]

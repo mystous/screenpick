@@ -41,6 +41,7 @@ class Refresher:
         self._wake = threading.Event()
         self._paused = threading.Event()
         self._stop = threading.Event()
+        self._cycling = threading.Lock()  # 수집·캡처가 도는 동안 잡고 있다
         self._thread = threading.Thread(target=self._run, name="refresher", daemon=True)
 
     def start(self) -> None:
@@ -53,8 +54,14 @@ class Refresher:
     def request(self) -> None:
         self._wake.set()
 
-    def pause(self) -> None:
+    def pause(self, timeout: float = 3.0) -> None:
+        """갱신을 멈추고, 돌고 있던 캡처가 끝날 때까지 기다린다.
+
+        캡처하는 동안은 세션이 잠깐 Attached 가 되어 `screen -r` 이 거부된다.
+        """
         self._paused.set()
+        if self._cycling.acquire(timeout=timeout):
+            self._cycling.release()
 
     def resume(self) -> None:
         self._paused.clear()
@@ -65,8 +72,9 @@ class Refresher:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            if not self._paused.is_set():
-                self._cycle()
+            with self._cycling:
+                if not self._paused.is_set():
+                    self._cycle()
             timeout = self.cfg.refresh_sec if self.cfg.refresh_sec > 0 else None
             self._wake.wait(timeout)
             self._wake.clear()
@@ -392,11 +400,11 @@ class App:
 
     def run_screen(self, args: list[str], back_message: str, env: dict[str, str] | None = None) -> bool:
         """screen 을 전경에서 실행하고, detach 하면 그리드로 돌아온다. True 면 앱 종료."""
+        self.refresher.pause()
         if not self.cfg.return_after_detach:
             self.attach_request = args
             self.attach_env = env
             return True
-        self.refresher.pause()
         curses.def_prog_mode()
         curses.endwin()
         try:
