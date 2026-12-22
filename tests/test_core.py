@@ -254,6 +254,21 @@ def test_darwin_parse_ps_line():
     assert darwin.parse_ps_line("garbage") is None
 
 
+def test_darwin_parse_ps_line_korean_locale():
+    import locale
+    from screenpick import darwin
+    old = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, "ko_KR.UTF-8")
+    except locale.Error:
+        pytest.skip("ko_KR.UTF-8 로케일 없음")
+    try:
+        row = darwin.parse_ps_line("1942 1938 1942 501 S+ ttys002 Tue Dec 22 23:03:22 2026 zsh")
+    finally:
+        locale.setlocale(locale.LC_ALL, old)
+    assert row and time.localtime(row["started"])[:6] == (2026, 12, 22, 23, 3, 22)
+
+
 def test_darwin_parse_procargs():
     from screenpick import darwin
     data = (2).to_bytes(4, sys.byteorder) + b"/bin/x\0\0\0\0x\0--a b\0WINDOW=3\0LANG=C\0\0junk"

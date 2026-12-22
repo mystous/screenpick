@@ -25,6 +25,7 @@ _VNODE_INFO_SIZE = 152                                          # struct vnode_i
 _VNODE_PATH_SIZE = _VNODE_INFO_SIZE + _MAXPATHLEN               # struct vnode_info_path
 _FILEINFO_SIZE = 24                                             # struct proc_fileinfo
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _PS_FIELDS = "pid=,ppid=,tpgid=,uid=,stat=,tty=,lstart=,ucomm="
 
 
@@ -47,8 +48,11 @@ def parse_ps_line(line: str) -> dict | None:
     if len(parts) < 12:
         return None
     try:
-        # lstart 예: "Tue Dec 22 23:03:22 2026" (LC_ALL=C)
-        started = time.mktime(time.strptime(" ".join(parts[6:11]), "%a %b %d %H:%M:%S %Y"))
+        # lstart 예: "Tue Dec 22 23:03:22 2026" (LC_ALL=C).
+        # strptime 의 %a %b 는 이 프로세스의 로케일(한국어 등)을 따르므로 쓰지 않는다.
+        hour, minute, sec = map(int, parts[9].split(":"))
+        started = time.mktime((int(parts[10]), _MONTHS.index(parts[7]) + 1, int(parts[8]),
+                               hour, minute, sec, 0, 0, -1))
         return {
             "pid": int(parts[0]), "ppid": int(parts[1]), "tpgid": int(parts[2]), "uid": int(parts[3]),
             "stat": parts[4], "tty": "" if parts[5].startswith("?") else "/dev/" + parts[5],

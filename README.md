@@ -288,6 +288,10 @@ uv run --with pillow python tools/screenshot.py
 
 지금 쓰는 버전은 목록 화면 오른쪽 위나 `screenpick --version` 으로 확인할 수 있습니다.
 
+### 0.2.1 (2026-12-22)
+
+- macOS 의 한국어 등 영어가 아닌 로케일에서 모든 세션이 `unknown` 으로 나오던 문제를 고쳤습니다.
+
 ### 0.2.0 (2026-12-22)
 
 - macOS 를 지원합니다. macOS 에 기본으로 들어 있는 screen 4.00.03 으로도 됩니다.
